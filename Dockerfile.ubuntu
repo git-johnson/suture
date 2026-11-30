@@ -1,0 +1,272 @@
+FROM golang:1.26 AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/suture ./cmd/suture
+
+FROM ubuntu:24.04
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends dpkg-dev jq python3 ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /out/suture /usr/local/bin/suture
+
+# Build real .deb packages for deterministic Ubuntu 24.04 integration testing:
+#   - suture-demo: 1.0-0ubuntu1 (installed) -> 1.0-0ubuntu1.1 (fixable, pulls transitive suture-demo-dep)
+#   - suture-esm-demo: 1.0-0ubuntu1 (installed, fix gated behind Ubuntu Pro ESM)
+#   - thirdparty-tool: 0.1-1 (installed locally, untracked)
+RUN set -eux; \
+    mkdir -p /tmp/build /tmp/race-extra /srv/apt-repo /srv/feed /etc/suture; \
+    make_deb() { \
+      name="$1"; ver="$2"; src="$3"; deps="$4"; dest="$5"; \
+      pkgdir="/tmp/build/${name}_${ver}"; \
+      mkdir -p "${pkgdir}/DEBIAN"; \
+      { \
+        echo "Package: ${name}"; \
+        echo "Source: ${src}"; \
+        echo "Version: ${ver}"; \
+        echo "Architecture: all"; \
+        echo "Maintainer: Suture Test <test@example.com>"; \
+        [ -n "${deps}" ] && echo "Depends: ${deps}"; \
+        echo "Description: Suture integration test package ${name}"; \
+      } > "${pkgdir}/DEBIAN/control"; \
+      dpkg-deb --build "${pkgdir}" "${dest}/${name}_${ver}_all.deb"; \
+    }; \
+    make_deb suture-demo 1.0-0ubuntu1 suture-demo "" /tmp/build; \
+    make_deb suture-esm-demo 1.0-0ubuntu1 suture-esm-demo "" /tmp/build; \
+    make_deb suture-race 1.0-0ubuntu1 suture-race "" /tmp/build; \
+    make_deb thirdparty-tool 0.1-1 thirdparty-tool "" /tmp/build; \
+    make_deb suture-demo-dep 1.0-0ubuntu1 suture-demo-dep "" /srv/apt-repo; \
+    make_deb suture-demo 1.0-0ubuntu1.1 suture-demo "suture-demo-dep (>= 1.0-0ubuntu1)" /srv/apt-repo; \
+    make_deb suture-demo 1.0-0ubuntu1.2 suture-demo "suture-demo-dep (>= 1.0-0ubuntu1)" /srv/apt-repo; \
+    make_deb suture-race-dep 1.0-0ubuntu1 suture-race-dep "" /srv/apt-repo; \
+    make_deb suture-race-dep 1.0-0ubuntu2 suture-race-dep "" /tmp/race-extra; \
+    make_deb suture-race 1.0-0ubuntu1.1 suture-race "suture-race-dep (>= 1.0-0ubuntu1)" /srv/apt-repo; \
+    make_deb suture-esm-demo 1.0-0ubuntu1 suture-esm-demo "" /srv/apt-repo; \
+    dpkg -i /tmp/build/suture-demo_1.0-0ubuntu1_all.deb /tmp/build/suture-esm-demo_1.0-0ubuntu1_all.deb /tmp/build/suture-race_1.0-0ubuntu1_all.deb /tmp/build/thirdparty-tool_0.1-1_all.deb; \
+    cd /srv/apt-repo && dpkg-scanpackages -m . /dev/null > Packages; \
+    echo "deb [trusted=yes] file:/srv/apt-repo ./" > /etc/apt/sources.list.d/suture-test.list; \
+    rm -rf /tmp/build
+
+RUN cat <<'EOF' > /srv/feed/ubuntu-osv.json
+[
+  {
+    "schema_version": "1.9.2",
+    "id": "UBUNTU-CVE-2026-9101",
+    "summary": "Integration test fixable vulnerability in suture-demo",
+    "upstream": ["CVE-2026-9101"],
+    "related": ["USN-9101-1"],
+    "severity": [
+      {"type": "Ubuntu", "score": "high", "source": "SELF"}
+    ],
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "Ubuntu:24.04:LTS",
+          "name": "suture-demo"
+        },
+        "ranges": [
+          {
+            "type": "ECOSYSTEM",
+            "events": [
+              {"introduced": "0"},
+              {"fixed": "1.0-0ubuntu1.1"}
+            ]
+          }
+        ],
+        "ecosystem_specific": {
+          "availability": "No subscription required"
+        }
+      }
+    ],
+    "references": [
+      {"type": "ADVISORY", "url": "https://ubuntu.com/security/CVE-2026-9101"}
+    ]
+  },
+  {
+    "schema_version": "1.9.2",
+    "id": "USN-9101-1",
+    "summary": "suture-demo security notice",
+    "upstream": ["UBUNTU-CVE-2026-9101"],
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "Ubuntu:24.04:LTS",
+          "name": "suture-demo"
+        },
+        "ranges": [
+          {
+            "type": "ECOSYSTEM",
+            "events": [
+              {"introduced": "0"},
+              {"fixed": "1.0-0ubuntu1.1"}
+            ]
+          }
+        ],
+        "database_specific": {
+          "cves_map": {
+            "ecosystem": "Ubuntu:24.04:LTS",
+            "cves": [
+              {"id": "CVE-2026-9101", "severity": [{"type": "Ubuntu", "score": "high"}]}
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "schema_version": "1.9.2",
+    "id": "UBUNTU-CVE-2026-9102",
+    "summary": "ESM-gated vulnerability in suture-esm-demo",
+    "upstream": ["CVE-2026-9102"],
+    "severity": [
+      {"type": "Ubuntu", "score": "critical", "source": "SELF"}
+    ],
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "Ubuntu:Pro:24.04:LTS",
+          "name": "suture-esm-demo"
+        },
+        "ranges": [
+          {
+            "type": "ECOSYSTEM",
+            "events": [
+              {"introduced": "0"},
+              {"fixed": "1.0-0ubuntu1+esm1"}
+            ]
+          }
+        ],
+        "ecosystem_specific": {
+          "availability": "Available with Ubuntu Pro (esm-apps)"
+        }
+      }
+    ]
+  },
+  {
+    "schema_version": "1.9.2",
+    "id": "UBUNTU-CVE-2026-9103",
+    "summary": "Confirmation-time drift test vulnerability in suture-race",
+    "upstream": ["CVE-2026-9103"],
+    "severity": [
+      {"type": "Ubuntu", "score": "high", "source": "SELF"}
+    ],
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "Ubuntu:24.04:LTS",
+          "name": "suture-race"
+        },
+        "ranges": [
+          {
+            "type": "ECOSYSTEM",
+            "events": [
+              {"introduced": "0"},
+              {"fixed": "1.0-0ubuntu1.1"}
+            ]
+          }
+        ],
+        "ecosystem_specific": {
+          "availability": "No subscription required"
+        }
+      }
+    ]
+  }
+]
+EOF
+
+RUN cat <<'EOF' > /etc/suture/config.yaml
+cache_dir: /var/cache/suture
+cache_ttl: 24h
+default_severity: low
+mirrors:
+  ubuntu: http://127.0.0.1:18080/ubuntu-osv.json
+trusted_origins:
+  - file:/srv/apt-repo
+EOF
+
+RUN cat <<'EOF' > /usr/local/bin/run-integration.sh
+#!/usr/bin/env bash
+set -euo pipefail
+
+python3 -m http.server 18080 --directory /srv/feed >/tmp/feed-server.log 2>&1 &
+SERVER_PID=$!
+trap 'kill ${SERVER_PID} 2>/dev/null || true' EXIT
+sleep 1
+
+echo "==> 1. suture sync --json"
+suture sync --json | jq -e '.host.base_distro == "ubuntu" and .host.codename == "noble" and .apt_updated == true and .feed.record_count == 3'
+
+echo "==> 2. suture status --json (expect exit 100, ESM-blocked + fixable + untracked)"
+set +e
+STATUS_OUT=$(suture status --json)
+STATUS_RC=$?
+set -e
+echo "${STATUS_OUT}" | jq .
+[ "${STATUS_RC}" -eq 100 ]
+echo "${STATUS_OUT}" | jq -e '.counts.fixable == 2 and .counts.blocked == 1 and .counts.blocked_by_reason["requires-ubuntu-pro"] == 1 and .counts.untracked >= 1'
+
+echo "==> 3. suture info USN-9101-1 --json (lookup by USN alias)"
+suture info USN-9101-1 --json | jq -e '.findings[0].advisory.id == "CVE-2026-9101" and .findings[0].state == "fixable"'
+
+echo "==> 4. suture upgrade --advisory USN-9101-1 --severity high --dry-run --json (expect exit 100, exact min version 1.0-0ubuntu1.1)"
+set +e
+DRY_OUT=$(suture upgrade --advisory USN-9101-1 --severity high --dry-run --json)
+DRY_RC=$?
+set -e
+echo "${DRY_OUT}" | jq .
+[ "${DRY_RC}" -eq 100 ]
+echo "${DRY_OUT}" | jq -e '
+  .plan.version_policy == "minimum" and
+  .plan.direct_targets == ["suture-demo=1.0-0ubuntu1.1"] and
+  (.plan.changes | any(.name == "suture-demo" and .to_version == "1.0-0ubuntu1.1" and .transitive == false)) and
+  (.plan.changes | any(.name == "suture-demo-dep" and .transitive == true))
+'
+
+echo "==> 5. Confirmation-time drift test (repo updates transitive dep 1.0-0ubuntu1 -> 1.0-0ubuntu2 while prompt is open)"
+python3 - <<'PYEOF'
+import os, select, shutil, subprocess, time
+p = subprocess.Popen(
+    ["suture", "--no-color", "upgrade", "--cve", "CVE-2026-9103"],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+)
+buf = bytearray()
+prompt = b"Proceed with security upgrade? [y/N]:"
+deadline = time.monotonic() + 20
+while prompt not in buf:
+    rem = deadline - time.monotonic()
+    assert rem > 0 and select.select([p.stdout], [], [], rem)[0], f"prompt not seen: {buf!r}"
+    chunk = os.read(p.stdout.fileno(), 4096)
+    assert chunk, f"eof before prompt: {buf!r}"
+    buf.extend(chunk)
+assert b"1.0-0ubuntu1" in buf, f"expected 1.0-0ubuntu1 in preview: {buf!r}"
+# Mutate repo while prompt is open!
+shutil.copy("/tmp/race-extra/suture-race-dep_1.0-0ubuntu2_all.deb", "/srv/apt-repo/")
+subprocess.run("cd /srv/apt-repo && dpkg-scanpackages -m . /dev/null > Packages && apt-get update", shell=True, check=True)
+tail, _ = p.communicate(input=b"y\n", timeout=30)
+out = (buf + tail).decode(errors="replace")
+print(out)
+assert p.returncode != 0, f"expected non-zero exit on drift, got 0"
+assert "drifted while awaiting confirmation" in out, f"missing drift error in output"
+PYEOF
+# Verify suture-race was NOT upgraded and suture-race-dep was NOT installed!
+[ "$(dpkg-query -W -f='${Version}' suture-race)" = "1.0-0ubuntu1" ]
+! dpkg-query -W -f='${Status}' suture-race-dep 2>/dev/null | grep -q "installed"
+
+echo "==> 6. suture upgrade --advisory USN-9101-1 -y --json (live apply, expect exit 0 + verified)"
+LIVE_OUT=$(suture upgrade --advisory USN-9101-1 -y --json)
+echo "${LIVE_OUT}" | jq .
+echo "${LIVE_OUT}" | jq -e '.dry_run == false and .applied == true and .verified == true'
+
+echo "==> 7. Verify installed version upgraded and CVE-2026-9101 cleared"
+INSTALLED_VER=$(dpkg-query -W -f='${Version}' suture-demo)
+[ "${INSTALLED_VER}" = "1.0-0ubuntu1.1" ]
+suture upgrade --advisory USN-9101-1 --dry-run --json | jq -e '.plan.direct_targets == [] and .plan.changes == []'
+
+echo "ALL UBUNTU INTEGRATION CHECKS PASSED"
+EOF
+RUN chmod +x /usr/local/bin/run-integration.sh
+
+CMD ["/usr/local/bin/run-integration.sh"]

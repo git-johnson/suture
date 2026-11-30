@@ -1,0 +1,146 @@
+[
+  {
+    "schema_version": "1.7.0",
+    "id": "UBUNTU-CVE-2024-5535",
+    "summary": "OpenSSL SSL_select_next_proto buffer overread",
+    "aliases": ["CVE-2024-5535"],
+    "related": ["USN-6848-1"],
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "Ubuntu:24.04:LTS",
+          "name": "openssl",
+          "purl": "pkg:deb/ubuntu/openssl?arch=src"
+        },
+        "ranges": [
+          {
+            "type": "ECOSYSTEM",
+            "events": [
+              {"introduced": "0"},
+              {"fixed": "3.0.13-0ubuntu3.2"}
+            ]
+          }
+        ],
+        "ecosystem_specific": {
+          "ubuntu_priority": "high",
+          "availability": "Available in Ubuntu security pocket"
+        }
+      }
+    ],
+    "references": [
+      {"type": "ADVISORY", "url": "https://ubuntu.com/security/CVE-2024-5535"}
+    ]
+  },
+  {
+    "schema_version": "1.7.0",
+    "id": "USN-6848-1",
+    "summary": "OpenSSL vulnerability",
+    "upstream": ["UBUNTU-CVE-2024-5535"],
+    "aliases": ["CVE-2024-5535"],
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "Ubuntu:24.04:LTS",
+          "name": "openssl"
+        },
+        "ranges": [
+          {
+            "type": "ECOSYSTEM",
+            "events": [
+              {"introduced": "0"},
+              {"fixed": "3.0.13-0ubuntu3.2"}
+            ]
+          }
+        ],
+        "ecosystem_specific": {
+          "ubuntu_priority": "high"
+        }
+      }
+    ],
+    "references": [
+      {"type": "ADVISORY", "url": "https://ubuntu.com/security/notices/USN-6848-1"}
+    ]
+  },
+  {
+    "schema_version": "1.7.0",
+    "id": "UBUNTU-CVE-2024-7777",
+    "summary": "ESM-only fix for universe package",
+    "aliases": ["CVE-2024-7777"],
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "Ubuntu:Pro:24.04:LTS",
+          "name": "redis"
+        },
+        "ranges": [
+          {
+            "type": "ECOSYSTEM",
+            "events": [
+              {"introduced": "0"},
+              {"fixed": "5:7.0.15-1ubuntu0.24.04.1+esm1"}
+            ]
+          }
+        ],
+        "ecosystem_specific": {
+          "ubuntu_priority": "critical",
+          "availability": "Available with Ubuntu Pro (esm-apps)"
+        }
+      }
+    ],
+    "references": [
+      {"type": "ADVISORY", "url": "https://ubuntu.com/security/CVE-2024-7777"}
+    ]
+  },
+  {
+    "schema_version": "1.7.0",
+    "id": "UBUNTU-CVE-2024-8888",
+    "summary": "Phased update fix for curl",
+    "aliases": ["CVE-2024-8888"],
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "Ubuntu:24.04:LTS",
+          "name": "curl"
+        },
+        "ranges": [
+          {
+            "type": "ECOSYSTEM",
+            "events": [
+              {"introduced": "0"},
+              {"fixed": "8.5.0-2ubuntu10.2"}
+            ]
+          }
+        ],
+        "ecosystem_specific": {
+          "ubuntu_priority": "medium",
+          "availability": "Available in Ubuntu updates pocket"
+        }
+      }
+    ]
+  },
+  {
+    "schema_version": "1.7.0",
+    "id": "UBUNTU-CVE-2024-1111",
+    "summary": "Issue only affecting Jammy 22.04",
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "Ubuntu:22.04:LTS",
+          "name": "openssl"
+        },
+        "ranges": [
+          {
+            "type": "ECOSYSTEM",
+            "events": [
+              {"introduced": "0"},
+              {"fixed": "3.0.2-0ubuntu1.16"}
+            ]
+          }
+        ],
+        "ecosystem_specific": {
+          "ubuntu_priority": "high"
+        }
+      }
+    ]
+  }
+]

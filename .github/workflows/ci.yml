@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: Vet, Unit Tests & Static Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run go vet
+        run: go vet ./...
+      - name: Run unit tests with race detector
+        run: go test -race -v ./...
+      - name: Build static Linux release binaries
+        run: make release
+
+  integration:
+    name: Container Integration Tests (${{ matrix.distro }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [debian, ubuntu]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run ${{ matrix.distro }} integration container
+        run: make test-integration-${{ matrix.distro }}

@@ -1,0 +1,77 @@
+{
+  "openssl": {
+    "CVE-2024-5535": {
+      "description": "SSL_select_next_proto buffer overread in OpenSSL",
+      "debianbug": 1074435,
+      "scope": "remote",
+      "releases": {
+        "bookworm": {
+          "status": "resolved",
+          "repositories": {
+            "bookworm": "3.0.11-1~deb12u2",
+            "bookworm-security": "3.0.13-1~deb12u1"
+          },
+          "fixed_version": "3.0.13-1~deb12u1",
+          "urgency": "high"
+        }
+      }
+    },
+    "CVE-2024-9999": {
+      "description": "Already fixed older issue",
+      "releases": {
+        "bookworm": {
+          "status": "resolved",
+          "fixed_version": "3.0.11-1~deb12u1",
+          "urgency": "medium**"
+        }
+      }
+    },
+    "CVE-2024-0001": {
+      "description": "Not affected zero fixed version quirk",
+      "releases": {
+        "bookworm": {
+          "status": "resolved",
+          "fixed_version": "0",
+          "urgency": "low"
+        }
+      }
+    },
+    "CVE-2024-0002": {
+      "description": "Undetermined issue",
+      "releases": {
+        "bookworm": {
+          "status": "undetermined",
+          "urgency": "unimportant"
+        }
+      }
+    }
+  },
+  "zlib": {
+    "CVE-2023-45853": {
+      "description": "MiniZip integer overflow in zlib",
+      "releases": {
+        "bookworm": {
+          "status": "open",
+          "urgency": "medium",
+          "nodsa": "Minor issue; fix via point release",
+          "nodsa_reason": "postponed"
+        }
+      }
+    }
+  },
+  "curl": {
+    "CVE-2024-2398": {
+      "description": "HTTP/2 push headers memory leak",
+      "releases": {
+        "bookworm": {
+          "status": "resolved",
+          "repositories": {
+            "bookworm-security": "7.88.1-10+deb12u6"
+          },
+          "fixed_version": "7.88.1-10+deb12u6",
+          "urgency": "medium"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,162 @@
+package feed
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/git-johnson/suture/internal/model"
+)
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestParseDebianTrackerJSON(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "debian-tracker.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	advisories, err := ParseDebianTrackerJSON(data, "bookworm", false)
+	if err != nil {
+		t.Fatalf("ParseDebianTrackerJSON failed: %v", err)
+	}
+
+	// CVE-2024-0001 (fixed_version == "0") and CVE-2024-0002 (undetermined) should be skipped.
+	if len(advisories) != 4 {
+		t.Fatalf("got %d advisories, want 4: %+v", len(advisories), advisories)
+	}
+
+	byID := make(map[string]model.Advisory)
+	for _, a := range advisories {
+		byID[a.ID] = a
+	}
+
+	a1 := byID["CVE-2024-5535"]
+	if a1.Severity != model.SeverityHigh || a1.FixedVersion != "3.0.13-1~deb12u1" || a1.TriageStatus != "fixed" || a1.Pocket != "security" {
+		t.Errorf("unexpected CVE-2024-5535: %+v", a1)
+	}
+	if len(a1.References) != 2 {
+		t.Errorf("expected tracker + bug reference, got %v", a1.References)
+	}
+
+	// urgency "medium**" -> SeverityMedium
+	a2 := byID["CVE-2024-9999"]
+	if a2.Severity != model.SeverityMedium {
+		t.Errorf("expected medium for urgency 'medium**', got %q", a2.Severity)
+	}
+
+	// nodsa_reason "postponed"
+	a3 := byID["CVE-2023-45853"]
+	if a3.TriageStatus != "postponed" || a3.FixedVersion != "" {
+		t.Errorf("unexpected postponed advisory: %+v", a3)
+	}
+
+	// includeNonActionable = true should include CVE-2024-0001 and CVE-2024-0002
+	allAdvisories, err := ParseDebianTrackerJSON(data, "bookworm", true)
+	if err != nil {
+		t.Fatalf("ParseDebianTrackerJSON(all) failed: %v", err)
+	}
+	if len(allAdvisories) != 6 {
+		t.Fatalf("got %d total advisories, want 6", len(allAdvisories))
+	}
+}
+
+func TestDebianProviderSyncConditionalGETAndStaleness(t *testing.T) {
+	payload, err := os.ReadFile(filepath.Join("..", "..", "testdata", "debian-tracker.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const testETag = `"debian-etag-v1"`
+	hits := 0
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			hits++
+			hdr := make(http.Header)
+			hdr.Set("ETag", testETag)
+			if r.Header.Get("If-None-Match") == testETag {
+				return &http.Response{
+					StatusCode: http.StatusNotModified,
+					Header:     hdr,
+					Body:       io.NopCloser(bytes.NewReader(nil)),
+				}, nil
+			}
+			hdr.Set("Content-Type", "application/json")
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     hdr,
+				Body:       io.NopCloser(bytes.NewReader(payload)),
+			}, nil
+		}),
+	}
+
+	cacheDir := t.TempDir()
+	cache := NewCache(cacheDir, 24*time.Hour)
+	provider := &DebianProvider{
+		SourceURL: "https://mock.local/debian-tracker.json",
+		Cache:     cache,
+		Client:    client,
+	}
+
+	hostInfo := model.HostInfo{BaseDistro: "debian", Codename: "bookworm"}
+
+	// First sync downloads payload
+	meta1, err := provider.Sync(context.Background(), hostInfo, SyncOptions{})
+	if err != nil {
+		t.Fatalf("first sync failed: %v", err)
+	}
+	if meta1.NotModified || meta1.ETag != testETag || meta1.RecordCount != 4 {
+		t.Errorf("unexpected meta1: %+v", meta1)
+	}
+
+	// Second sync gets 304 Not Modified
+	meta2, err := provider.Sync(context.Background(), hostInfo, SyncOptions{})
+	if err != nil {
+		t.Fatalf("second sync failed: %v", err)
+	}
+	if !meta2.NotModified || meta2.RecordCount != 4 {
+		t.Errorf("expected NotModified=true on second sync, got %+v", meta2)
+	}
+
+	// Third sync with Force=true bypasses ETag
+	meta3, err := provider.Sync(context.Background(), hostInfo, SyncOptions{Force: true})
+	if err != nil {
+		t.Fatalf("forced sync failed: %v", err)
+	}
+	if meta3.NotModified {
+		t.Errorf("expected NotModified=false on forced sync")
+	}
+	if hits != 3 {
+		t.Errorf("server hits=%d, want 3", hits)
+	}
+
+	// Load from cache
+	advs, loadedMeta, err := provider.Load(context.Background(), hostInfo)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if len(advs) != 4 || loadedMeta.Release != "bookworm" {
+		t.Errorf("unexpected loaded data: count=%d meta=%+v", len(advs), loadedMeta)
+	}
+
+	// Staleness warning goes only to provided stderr buffer
+	var stderr bytes.Buffer
+	staleMeta := loadedMeta
+	staleMeta.UpdatedAt = time.Now().Add(-48 * time.Hour)
+	if !cache.WarnIfStale(&stderr, staleMeta, time.Now()) {
+		t.Errorf("expected stale=true for 48h old cache")
+	}
+	if !strings.Contains(stderr.String(), "warning: cached advisory feed") {
+		t.Errorf("expected staleness warning message, got %q", stderr.String())
+	}
+}

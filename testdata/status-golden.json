@@ -1,0 +1,29 @@
+{
+  "host": {
+    "distro_id": "debian",
+    "base_distro": "debian",
+    "codename": "bookworm",
+    "arch": "amd64",
+    "tier": "tier1",
+    "pro_esm_attached": false
+  },
+  "feed": {
+    "base_distro": "debian",
+    "release": "bookworm",
+    "source_url": "https://security-tracker.debian.org/tracker/data/json",
+    "updated_at": "2026-11-27T12:00:00Z",
+    "record_count": 42
+  },
+  "feed_stale": false,
+  "counts": {
+    "fixable": 2,
+    "blocked": 1,
+    "blocked_by_reason": {
+      "apt-hold": 1
+    },
+    "unfixed": 3,
+    "untracked": 1,
+    "total_installed": 120
+  },
+  "reboot_required": false
+}

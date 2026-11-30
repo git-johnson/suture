@@ -1,0 +1,6 @@
+PRETTY_NAME="Proxmox Virtual Environment 8.2"
+NAME="Proxmox VE"
+VERSION_ID="8.2"
+ID=proxmox
+ID_LIKE=debian
+DEBIAN_CODENAME=bookworm

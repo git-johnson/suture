@@ -1,0 +1,170 @@
+FROM golang:1.26 AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/suture ./cmd/suture
+
+FROM debian:12
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends dpkg-dev jq python3 ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /out/suture /usr/local/bin/suture
+
+# Build real .deb packages for deterministic integration testing:
+#   - suture-demo: 1.0-1 (installed, vulnerable) -> 1.0-1+deb12u1 (in APT repo, depends on suture-demo-dep)
+#   - suture-demo-dep: 1.0-1 (new transitive dependency pulled in by upgrade)
+#   - suture-held: 1.0-1 (installed, held via apt-mark hold) -> 1.0-1+deb12u1 (in APT repo)
+#   - thirdparty-tool: 0.1-1 (installed locally, untracked)
+RUN set -eux; \
+    mkdir -p /tmp/build /srv/apt-repo /srv/feed /etc/suture; \
+    make_deb() { \
+      name="$1"; ver="$2"; src="$3"; deps="$4"; dest="$5"; \
+      pkgdir="/tmp/build/${name}_${ver}"; \
+      mkdir -p "${pkgdir}/DEBIAN"; \
+      { \
+        echo "Package: ${name}"; \
+        echo "Source: ${src}"; \
+        echo "Version: ${ver}"; \
+        echo "Architecture: all"; \
+        echo "Maintainer: Suture Test <test@example.com>"; \
+        [ -n "${deps}" ] && echo "Depends: ${deps}"; \
+        echo "Description: Suture integration test package ${name}"; \
+      } > "${pkgdir}/DEBIAN/control"; \
+      dpkg-deb --build "${pkgdir}" "${dest}/${name}_${ver}_all.deb"; \
+    }; \
+    make_deb suture-demo 1.0-1 suture-demo "" /tmp/build; \
+    make_deb suture-held 1.0-1 suture-held "" /tmp/build; \
+    make_deb thirdparty-tool 0.1-1 thirdparty-tool "" /tmp/build; \
+    make_deb suture-demo-dep 1.0-1 suture-demo-dep "" /srv/apt-repo; \
+    make_deb suture-demo 1.0-1+deb12u1 suture-demo "suture-demo-dep (>= 1.0-1)" /srv/apt-repo; \
+    make_deb suture-demo 1.0-1+deb12u2 suture-demo "suture-demo-dep (>= 1.0-1)" /srv/apt-repo; \
+    make_deb suture-held 1.0-1+deb12u1 suture-held "" /srv/apt-repo; \
+    dpkg -i /tmp/build/suture-demo_1.0-1_all.deb /tmp/build/suture-held_1.0-1_all.deb /tmp/build/thirdparty-tool_0.1-1_all.deb; \
+    apt-mark hold suture-held; \
+    cd /srv/apt-repo && dpkg-scanpackages -m . /dev/null > Packages; \
+    echo "deb [trusted=yes] file:/srv/apt-repo ./" > /etc/apt/sources.list.d/suture-test.list; \
+    rm -rf /tmp/build
+
+RUN cat <<'EOF' > /srv/feed/debian-tracker.json
+{
+  "suture-demo": {
+    "CVE-2026-9001": {
+      "description": "Integration test fixable vulnerability in suture-demo",
+      "releases": {
+        "bookworm": {
+          "status": "resolved",
+          "repositories": {
+            "bookworm-security": "1.0-1+deb12u1"
+          },
+          "fixed_version": "1.0-1+deb12u1",
+          "urgency": "high"
+        }
+      }
+    },
+    "CVE-2026-9002": {
+      "description": "Integration test postponed no-dsa issue",
+      "releases": {
+        "bookworm": {
+          "status": "open",
+          "urgency": "low",
+          "nodsa": "Minor issue",
+          "nodsa_reason": "postponed"
+        }
+      }
+    }
+  },
+  "suture-held": {
+    "CVE-2026-9003": {
+      "description": "Integration test held package vulnerability",
+      "releases": {
+        "bookworm": {
+          "status": "resolved",
+          "repositories": {
+            "bookworm-security": "1.0-1+deb12u1"
+          },
+          "fixed_version": "1.0-1+deb12u1",
+          "urgency": "high"
+        }
+      }
+    }
+  }
+}
+EOF
+
+RUN cat <<'EOF' > /etc/suture/config.yaml
+cache_dir: /var/cache/suture
+cache_ttl: 24h
+default_severity: low
+mirrors:
+  debian: http://127.0.0.1:18080/debian-tracker.json
+trusted_origins:
+  - file:/srv/apt-repo
+EOF
+
+RUN cat <<'EOF' > /usr/local/bin/run-integration.sh
+#!/usr/bin/env bash
+set -euo pipefail
+
+python3 -m http.server 18080 --directory /srv/feed >/tmp/feed-server.log 2>&1 &
+SERVER_PID=$!
+trap 'kill ${SERVER_PID} 2>/dev/null || true' EXIT
+sleep 1
+
+echo "==> 1. suture sync --json"
+suture sync --json | jq -e '.host.base_distro == "debian" and .host.codename == "bookworm" and .apt_updated == true and .feed.record_count == 3'
+
+echo "==> 2. suture status --json (expect exit 100)"
+set +e
+STATUS_OUT=$(suture status --json)
+STATUS_RC=$?
+set -e
+echo "${STATUS_OUT}" | jq .
+[ "${STATUS_RC}" -eq 100 ]
+echo "${STATUS_OUT}" | jq -e '.counts.fixable == 1 and .counts.blocked == 1 and .counts.blocked_by_reason["apt-hold"] == 1 and .counts.unfixed == 1 and .counts.untracked >= 1'
+
+echo "==> 3. suture list --json (expect exit 100)"
+set +e
+LIST_OUT=$(suture list --json)
+LIST_RC=$?
+set -e
+[ "${LIST_RC}" -eq 100 ]
+echo "${LIST_OUT}" | jq -e '.findings | length == 1 and .[0].advisory.id == "CVE-2026-9001"'
+
+echo "==> 4. suture info CVE-2026-9001 --json"
+suture info CVE-2026-9001 --json | jq -e '.findings[0].state == "fixable"'
+
+echo "==> 5. suture upgrade --dry-run --json (expect exit 100 with direct + transitive + skipped_blocked)"
+set +e
+DRY_OUT=$(suture upgrade --dry-run --json)
+DRY_RC=$?
+set -e
+echo "${DRY_OUT}" | jq .
+[ "${DRY_RC}" -eq 100 ]
+echo "${DRY_OUT}" | jq -e '
+  .dry_run == true and
+  .applied == false and
+  .plan.version_policy == "minimum" and
+  (.plan.direct_targets == ["suture-demo=1.0-1+deb12u1"]) and
+  (.plan.changes | any(.name == "suture-demo" and .to_version == "1.0-1+deb12u1" and .transitive == false and .action == "upgrade")) and
+  (.plan.changes | any(.name == "suture-demo-dep" and .transitive == true and .action == "install")) and
+  (.plan.skipped_blocked | length == 1 and .[0].advisory.id == "CVE-2026-9003")
+'
+
+echo "==> 6. suture upgrade --cve CVE-2026-9001 -y --json (live apply, expect exit 0)"
+LIVE_OUT=$(suture upgrade --cve CVE-2026-9001 -y --json)
+echo "${LIVE_OUT}" | jq .
+echo "${LIVE_OUT}" | jq -e '.dry_run == false and .applied == true and .verified == true'
+
+echo "==> 7. Verify installed version upgraded and suture status now exits 0"
+INSTALLED_VER=$(dpkg-query -W -f='${Version}' suture-demo)
+[ "${INSTALLED_VER}" = "1.0-1+deb12u1" ]
+suture status --json | jq -e '.counts.fixable == 0'
+
+echo "ALL DEBIAN INTEGRATION CHECKS PASSED"
+EOF
+RUN chmod +x /usr/local/bin/run-integration.sh
+
+CMD ["/usr/local/bin/run-integration.sh"]

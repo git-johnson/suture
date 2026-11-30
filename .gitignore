@@ -1,0 +1,12 @@
+# Build outputs
+dist/
+*.test
+*.out
+coverage.*
+
+# OS / editor artifacts
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
