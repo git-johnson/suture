@@ -57,6 +57,9 @@ func newUpgradeCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if upgradePlan.ExcludedUnknownSeverity > 0 && !app.Opts.Quiet {
+				warnExcludedUnknownSeverity(app.Stderr, ec.Host, upgradePlan.ExcludedUnknownSeverity, parsedSev)
+			}
 
 			rebootBefore, rebootPkgsBefore := executor.CheckRebootRequired()
 			upgradePlan.RebootRequired = rebootBefore

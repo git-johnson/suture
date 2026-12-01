@@ -412,6 +412,26 @@ func isProAttachedForPocket(host model.HostInfo, pocket string) bool {
 	return true
 }
 
+// BinaryFixedVersion projects a source-package fixed version into the binary package's
+// epoch when the installed binary carries a different epoch than its source package
+// (e.g. bsdutils 1:2.39.3-9ubuntu6 built from util-linux 2.39.3-9ubuntu6).
+func BinaryFixedVersion(pkg model.InstalledPkg, fixedVer version.Version) version.Version {
+	if pkg.Version == "" || pkg.SourceVersion == "" || pkg.Version == pkg.SourceVersion {
+		return fixedVer
+	}
+	binVer, binErr := version.Parse(pkg.Version)
+	srcVer, srcErr := version.Parse(pkg.SourceVersion)
+	if binErr != nil || srcErr != nil {
+		return fixedVer
+	}
+	if binVer.Epoch != srcVer.Epoch && fixedVer.Epoch == srcVer.Epoch {
+		adjusted := fixedVer
+		adjusted.Epoch = binVer.Epoch
+		return adjusted
+	}
+	return fixedVer
+}
+
 func classifyPackage(host model.HostInfo, adv model.Advisory, effectivePocket string, pkg model.InstalledPkg, hasFixed bool, fixedVer version.Version) (model.FindingState, model.BlockReason) {
 	if !hasFixed {
 		return model.StateUnfixed, model.BlockNone
@@ -427,9 +447,12 @@ func classifyPackage(host model.HostInfo, adv model.Advisory, effectivePocket st
 		return model.StateBlocked, model.BlockHeld
 	}
 
+	// Project source fixed version into binary epoch space before comparing against binary APT candidates.
+	binFixedVer := BinaryFixedVersion(pkg, fixedVer)
+
 	// 3. When detailed apt-cache policy versions are available, check if any installable
-	//    non-phased version satisfies fixedVer (e.g., noble-security build even when a newer
-	//    noble-updates build is phased), provided pinning isn't blocking it below fixedVer.
+	//    non-phased version satisfies binFixedVer (e.g., noble-security build even when a newer
+	//    noble-updates build is phased), provided pinning isn't blocking it below binFixedVer.
 	if len(pkg.AvailableVersions) > 0 && !pkg.IsPinned {
 		hasInstallableFix := false
 		hasPhasedFix := false
@@ -441,7 +464,7 @@ func classifyPackage(host model.HostInfo, adv model.Advisory, effectivePocket st
 			if err != nil {
 				continue
 			}
-			if version.Compare(v, fixedVer) >= 0 {
+			if version.Compare(v, binFixedVer) >= 0 {
 				if av.PhasedPercent > 0 && av.PhasedPercent < 100 {
 					hasPhasedFix = true
 				} else {
@@ -460,7 +483,7 @@ func classifyPackage(host model.HostInfo, adv model.Advisory, effectivePocket st
 	// 4. Fallback / pinned check against APT candidate version.
 	if pkg.CandidateVersion != "" {
 		if candVer, err := version.Parse(pkg.CandidateVersion); err == nil {
-			if version.Compare(candVer, fixedVer) >= 0 {
+			if version.Compare(candVer, binFixedVer) >= 0 {
 				if pkg.PhasedPercent > 0 && pkg.PhasedPercent < 100 {
 					return model.StateBlocked, model.BlockPhased
 				}
@@ -469,8 +492,8 @@ func classifyPackage(host model.HostInfo, adv model.Advisory, effectivePocket st
 		}
 	}
 
-	// 5. Candidate is absent or below fixedVer: distinguish APT pin vs stale/missing repo candidate.
-	if pkg.IsPinned || hasRepoVersionAtLeast(pkg.PolicyVersions, fixedVer) {
+	// 5. Candidate is absent or below binFixedVer: distinguish APT pin vs stale/missing repo candidate.
+	if pkg.IsPinned || hasRepoVersionAtLeast(pkg.PolicyVersions, binFixedVer) {
 		return model.StateBlocked, model.BlockPinned
 	}
 
@@ -604,6 +627,44 @@ func FilterFindings(findings []model.Finding, opts FilterOptions) []model.Findin
 		matched = append(matched, f)
 	}
 	return matched
+}
+
+// CountExcludedUnknown returns the number of non-untracked findings that matched all state,
+// CVE, and advisory filters in opts but were excluded solely because opts.MinSeverity was set
+// and the advisory has SeverityUnknown (common on Debian where most CVEs are "not yet assigned").
+func CountExcludedUnknown(findings []model.Finding, opts FilterOptions) int {
+	if opts.MinSeverity == "" || opts.MinSeverity == model.SeverityUnknown {
+		return 0
+	}
+
+	idFilters := make([]string, 0, len(opts.CVEs)+len(opts.Advisories))
+	for _, id := range opts.CVEs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			idFilters = append(idFilters, trimmed)
+		}
+	}
+	for _, id := range opts.Advisories {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			idFilters = append(idFilters, trimmed)
+		}
+	}
+
+	count := 0
+	for _, f := range findings {
+		if f.State == model.StateUntracked {
+			continue
+		}
+		if len(opts.States) > 0 && !opts.States[f.State] {
+			continue
+		}
+		if len(idFilters) > 0 && !matchesAnyID(f.Advisory, idFilters) {
+			continue
+		}
+		if f.Advisory.Severity == model.SeverityUnknown {
+			count++
+		}
+	}
+	return count
 }
 
 func matchesAnyID(adv model.Advisory, ids []string) bool {

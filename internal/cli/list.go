@@ -62,12 +62,17 @@ func newListCmd(app *App) *cobra.Command {
 				return err
 			}
 
-			filtered := eval.FilterFindings(ec.Eval.Findings, eval.FilterOptions{
+			filterOpts := eval.FilterOptions{
 				States:      states,
 				MinSeverity: parsedSev,
 				CVEs:        splitCSVFlags(cves),
 				Advisories:  splitCSVFlags(advisories),
-			})
+			}
+			filtered := eval.FilterFindings(ec.Eval.Findings, filterOpts)
+			excludedUnknown := eval.CountExcludedUnknown(ec.Eval.Findings, filterOpts)
+			if excludedUnknown > 0 && !app.Opts.Quiet {
+				warnExcludedUnknownSeverity(app.Stderr, ec.Host, excludedUnknown, parsedSev)
+			}
 
 			fixableCount := 0
 			for _, f := range filtered {
@@ -77,10 +82,11 @@ func newListCmd(app *App) *cobra.Command {
 			}
 
 			report := model.ListReport{
-				Host:          ec.Host,
-				FeedUpdatedAt: ec.Meta.UpdatedAt,
-				Findings:      filtered,
-				FixableCount:  fixableCount,
+				Host:                    ec.Host,
+				FeedUpdatedAt:           ec.Meta.UpdatedAt,
+				Findings:                filtered,
+				FixableCount:            fixableCount,
+				ExcludedUnknownSeverity: excludedUnknown,
 			}
 
 			if app.Opts.JSON {

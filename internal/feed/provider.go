@@ -43,13 +43,27 @@ func NewProvider(baseDistro string, cfg config.Config, httpClient *http.Client) 
 	switch baseDistro {
 	case "debian":
 		url := DefaultDebianTrackerURL
+		dsaURL := DefaultDebianDSAListURL
+		dlaURL := DefaultDebianDLAListURL
 		if cfg.Mirrors.Debian != "" {
 			url = cfg.Mirrors.Debian
+			// In custom/air-gapped mirror mode, only fetch DSA/DLA lists if explicitly configured.
+			dsaURL = cfg.Mirrors.DebianDSA
+			dlaURL = cfg.Mirrors.DebianDLA
+		} else {
+			if cfg.Mirrors.DebianDSA != "" {
+				dsaURL = cfg.Mirrors.DebianDSA
+			}
+			if cfg.Mirrors.DebianDLA != "" {
+				dlaURL = cfg.Mirrors.DebianDLA
+			}
 		}
 		return &DebianProvider{
-			SourceURL: url,
-			Cache:     cache,
-			Client:    httpClient,
+			SourceURL:  url,
+			DSAListURL: dsaURL,
+			DLAListURL: dlaURL,
+			Cache:      cache,
+			Client:     httpClient,
 		}, nil
 	case "ubuntu":
 		url := DefaultUbuntuOSVURL

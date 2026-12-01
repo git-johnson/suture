@@ -160,3 +160,85 @@ func TestDebianProviderSyncConditionalGETAndStaleness(t *testing.T) {
 		t.Errorf("expected staleness warning message, got %q", stderr.String())
 	}
 }
+
+func TestParseDebianAdvisoryListAndSyncAttach(t *testing.T) {
+	dsaList := `[15 Jul 2024] DSA-5731-1 openssl - security update
+	{CVE-2024-5535 CVE-2024-4741}
+	[bookworm] - openssl 3.0.13-1~deb12u1
+	[bullseye] - openssl 1.1.1w-0+deb11u2
+
+[20 Jul 2024] DSA-5735-1 curl - security update
+	{CVE-2024-2398}
+	[bookworm] - curl 7.88.1-10+deb12u6
+`
+	dlaList := `[10 Aug 2024] DLA-3850-1 openssl - LTS security update
+	{CVE-2024-5535}
+	[bullseye] - openssl 1.1.1w-0+deb11u2
+`
+
+	// Bookworm should pick up DSA-5731-1 and DSA-5735-1, NOT bullseye-only DLA-3850-1.
+	gotDSA := ParseDebianAdvisoryList([]byte(dsaList), "bookworm")
+	if ids := gotDSA["openssl|CVE-2024-5535"]; len(ids) != 1 || ids[0] != "DSA-5731-1" {
+		t.Errorf("expected DSA-5731-1 for bookworm openssl CVE-2024-5535, got %v", ids)
+	}
+	if ids := gotDSA["curl|CVE-2024-2398"]; len(ids) != 1 || ids[0] != "DSA-5735-1" {
+		t.Errorf("expected DSA-5735-1 for bookworm curl CVE-2024-2398, got %v", ids)
+	}
+	gotDLA := ParseDebianAdvisoryList([]byte(dlaList), "bookworm")
+	if len(gotDLA) != 0 {
+		t.Errorf("expected zero bullseye DLA matches for bookworm, got %v", gotDLA)
+	}
+
+	// End-to-end Sync + Load attaches DSA aliases onto parsed advisories.
+	payload, err := os.ReadFile(filepath.Join("..", "..", "testdata", "debian-tracker.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var body []byte
+			switch r.URL.Path {
+			case "/tracker.json":
+				body = payload
+			case "/dsa-list":
+				body = []byte(dsaList)
+			case "/dla-list":
+				body = []byte(dlaList)
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"ETag": []string{`"v1"`}},
+				Body:       io.NopCloser(bytes.NewReader(body)),
+			}, nil
+		}),
+	}
+
+	provider := &DebianProvider{
+		SourceURL:  "https://mock.local/tracker.json",
+		DSAListURL: "https://mock.local/dsa-list",
+		DLAListURL: "https://mock.local/dla-list",
+		Cache:      NewCache(t.TempDir(), 24*time.Hour),
+		Client:     client,
+	}
+	hostInfo := model.HostInfo{BaseDistro: "debian", Codename: "bookworm"}
+
+	if _, err := provider.Sync(context.Background(), hostInfo, SyncOptions{}); err != nil {
+		t.Fatalf("Sync failed: %v", err)
+	}
+	advs, _, err := provider.Load(context.Background(), hostInfo)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+
+	matchedDSA := false
+	for _, a := range advs {
+		if a.ID == "CVE-2024-5535" && a.MatchesID("DSA-5731-1") {
+			matchedDSA = true
+		}
+	}
+	if !matchedDSA {
+		t.Errorf("expected CVE-2024-5535 to match alias DSA-5731-1 after sync/load, got %+v", advs)
+	}
+}

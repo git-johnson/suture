@@ -19,8 +19,10 @@ const (
 )
 
 type MirrorsConfig struct {
-	Debian string `mapstructure:"debian"`
-	Ubuntu string `mapstructure:"ubuntu"`
+	Debian    string `mapstructure:"debian"`
+	DebianDSA string `mapstructure:"debian_dsa"`
+	DebianDLA string `mapstructure:"debian_dla"`
+	Ubuntu    string `mapstructure:"ubuntu"`
 }
 
 type Config struct {
@@ -49,6 +51,8 @@ func Load(configPath string) (Config, error) {
 	v.SetDefault("cache_ttl", DefaultCacheTTL)
 	v.SetDefault("default_severity", DefaultSeverity)
 	v.SetDefault("mirrors.debian", "")
+	v.SetDefault("mirrors.debian_dsa", "")
+	v.SetDefault("mirrors.debian_dla", "")
 	v.SetDefault("mirrors.ubuntu", "")
 	v.SetDefault("trusted_origins", []string{})
 
@@ -61,6 +65,8 @@ func Load(configPath string) (Config, error) {
 	_ = v.BindEnv("cache_ttl")
 	_ = v.BindEnv("default_severity")
 	_ = v.BindEnv("mirrors.debian")
+	_ = v.BindEnv("mirrors.debian_dsa")
+	_ = v.BindEnv("mirrors.debian_dla")
 	_ = v.BindEnv("mirrors.ubuntu")
 	_ = v.BindEnv("trusted_origins")
 

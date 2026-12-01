@@ -1,10 +1,13 @@
 package feed
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -14,14 +17,30 @@ import (
 
 const (
 	DefaultDebianTrackerURL = "https://security-tracker.debian.org/tracker/data/json"
-	debianCacheFile         = "debian-tracker.json"
+	DefaultDebianDSAListURL = "https://salsa.debian.org/security-tracker-team/security-tracker/-/raw/master/data/DSA/list"
+	DefaultDebianDLAListURL = "https://salsa.debian.org/security-tracker-team/security-tracker/-/raw/master/data/DLA/list"
+
+	debianCacheFile   = "debian-tracker.json"
+	debianDSAListFile = "debian-dsa-list.txt"
+	debianDLAListFile = "debian-dla-list.txt"
 )
 
-// DebianProvider fetches and parses the Debian Security Tracker JSON feed.
+var (
+	// Matches: [15 Jul 2024] DSA-5731-1 openssl - security update
+	// or:      [10 Aug 2024] DLA-3850-1 curl - LTS security update
+	debianAdvHeaderRe = regexp.MustCompile(`^\[[^\]]+\]\s+((?:DSA|DLA)-\d+-\d+)\s+(\S+)`)
+	// Matches: [bookworm] - openssl 3.0.13-1~deb12u1
+	debianAdvReleaseRe = regexp.MustCompile(`^\[([^\]]+)\]\s+-\s+(\S+)`)
+)
+
+// DebianProvider fetches and parses the Debian Security Tracker JSON feed and optional
+// official DSA/DLA lists for native DSA/DLA advisory ID resolution.
 type DebianProvider struct {
-	SourceURL string
-	Cache     *Cache
-	Client    *http.Client
+	SourceURL  string
+	DSAListURL string
+	DLAListURL string
+	Cache      *Cache
+	Client     *http.Client
 }
 
 type debianIssue struct {
@@ -47,7 +66,8 @@ func (p *DebianProvider) sourceURL() string {
 	return DefaultDebianTrackerURL
 }
 
-// Sync fetches the Debian Security Tracker JSON using conditional GET and updates the local cache.
+// Sync fetches the Debian Security Tracker JSON using conditional GET and updates the local cache,
+// along with best-effort syncing of official DSA/DLA lists when configured.
 func (p *DebianProvider) Sync(ctx context.Context, host model.HostInfo, opts SyncOptions) (model.FeedMetadata, error) {
 	writeDir, err := p.Cache.ResolveWriteDir()
 	if err != nil {
@@ -63,6 +83,10 @@ func (p *DebianProvider) Sync(ctx context.Context, host model.HostInfo, opts Syn
 	if err != nil {
 		return model.FeedMetadata{}, fmt.Errorf("sync debian feed: %w", err)
 	}
+
+	// Best-effort refresh of official DSA/DLA lists when URLs are configured.
+	p.syncAdvisoryListBestEffort(ctx, writeDir, p.DSAListURL, debianDSAListFile, opts.Force)
+	p.syncAdvisoryListBestEffort(ctx, writeDir, p.DLAListURL, debianDLAListFile, opts.Force)
 
 	now := time.Now().UTC()
 	if res.NotModified {
@@ -120,6 +144,17 @@ func (p *DebianProvider) Sync(ctx context.Context, host model.HostInfo, opts Syn
 	return meta, nil
 }
 
+func (p *DebianProvider) syncAdvisoryListBestEffort(ctx context.Context, writeDir, url, filename string, force bool) {
+	if strings.TrimSpace(url) == "" {
+		return
+	}
+	res, err := FetchConditional(ctx, p.Client, url, "", "", force)
+	if err != nil || len(res.Body) == 0 {
+		return
+	}
+	_ = p.Cache.WritePayload(writeDir, filename, res.Body)
+}
+
 // Load reads the cached Debian Security Tracker feed and returns active advisories for host.Codename.
 func (p *DebianProvider) Load(ctx context.Context, host model.HostInfo) ([]model.Advisory, model.FeedMetadata, error) {
 	return p.load(host, false)
@@ -143,7 +178,130 @@ func (p *DebianProvider) load(host model.HostInfo, includeNonActionable bool) ([
 	if err != nil {
 		return nil, model.FeedMetadata{}, fmt.Errorf("parse cached debian feed: %w", err)
 	}
+
+	// Enrich CVEs with cached DSA/DLA advisory IDs if available.
+	advMap := make(map[string][]string)
+	for _, listFile := range []string{debianDSAListFile, debianDLAListFile} {
+		if rawList, readErr := p.Cache.ReadPayload(listFile); readErr == nil && len(rawList) > 0 {
+			parsed := ParseDebianAdvisoryList(rawList, host.Codename)
+			for k, ids := range parsed {
+				advMap[k] = appendUniqueStrings(advMap[k], ids...)
+			}
+		}
+	}
+	if len(advMap) > 0 {
+		AttachDebianAdvisories(advisories, advMap)
+	}
+
 	return advisories, meta, nil
+}
+
+// ParseDebianAdvisoryList parses Debian's official data/DSA/list or data/DLA/list format
+// and returns a map keyed by "<source_pkg>|<CVE-ID>" -> sorted DSA/DLA IDs affecting codename.
+func ParseDebianAdvisoryList(data []byte, codename string) map[string][]string {
+	codename = strings.ToLower(strings.TrimSpace(codename))
+	result := make(map[string][]string)
+
+	var (
+		curID      string
+		curCVEs    []string
+		curSrcPkgs map[string]bool
+	)
+
+	flush := func() {
+		if curID == "" || len(curCVEs) == 0 || len(curSrcPkgs) == 0 {
+			return
+		}
+		for srcPkg := range curSrcPkgs {
+			for _, cve := range curCVEs {
+				key := srcPkg + "|" + strings.ToUpper(cve)
+				result[key] = appendUniqueStrings(result[key], curID)
+			}
+		}
+	}
+
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	for scanner.Scan() {
+		raw := scanner.Text()
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+
+		// Non-indented line starts a new DSA/DLA stanza.
+		if raw[0] != ' ' && raw[0] != '\t' {
+			flush()
+			curID = ""
+			curCVEs = nil
+			curSrcPkgs = nil
+			if m := debianAdvHeaderRe.FindStringSubmatch(raw); len(m) >= 3 {
+				curID = m[1]
+				curSrcPkgs = make(map[string]bool)
+			}
+			continue
+		}
+
+		if curID == "" {
+			continue
+		}
+
+		trimmed := strings.TrimSpace(raw)
+		if strings.HasPrefix(trimmed, "{") && strings.Contains(trimmed, "}") {
+			inner := strings.TrimSuffix(strings.TrimPrefix(trimmed, "{"), "}")
+			for _, tok := range strings.Fields(inner) {
+				if strings.HasPrefix(strings.ToUpper(tok), "CVE-") {
+					curCVEs = append(curCVEs, tok)
+				}
+			}
+			continue
+		}
+
+		if m := debianAdvReleaseRe.FindStringSubmatch(trimmed); len(m) == 3 {
+			rel := strings.ToLower(strings.TrimSpace(m[1]))
+			srcPkg := strings.TrimSpace(m[2])
+			if rel == codename && srcPkg != "" {
+				curSrcPkgs[srcPkg] = true
+			}
+		}
+	}
+	flush()
+
+	for k := range result {
+		sort.Strings(result[k])
+	}
+	return result
+}
+
+// AttachDebianAdvisories merges parsed DSA/DLA IDs onto matching CVE advisories' Aliases and References.
+func AttachDebianAdvisories(advisories []model.Advisory, advMap map[string][]string) {
+	for i := range advisories {
+		key := advisories[i].SourcePkg + "|" + strings.ToUpper(advisories[i].ID)
+		ids, ok := advMap[key]
+		if !ok || len(ids) == 0 {
+			continue
+		}
+		advisories[i].Aliases = appendUniqueStrings(advisories[i].Aliases, ids...)
+		sort.Strings(advisories[i].Aliases)
+		for _, id := range ids {
+			ref := "https://security-tracker.debian.org/tracker/" + id
+			advisories[i].References = appendUniqueStrings(advisories[i].References, ref)
+		}
+	}
+}
+
+func appendUniqueStrings(dst []string, items ...string) []string {
+	for _, item := range items {
+		exists := false
+		for _, cur := range dst {
+			if cur == item {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			dst = append(dst, item)
+		}
+	}
+	return dst
 }
 
 // ParseDebianTrackerJSON parses Debian Security Tracker JSON for a specific release codename.

@@ -180,16 +180,17 @@ type PackageChange struct {
 }
 
 type UpgradePlan struct {
-	Host           HostInfo        `json:"host"`
-	FeedUpdatedAt  time.Time       `json:"feed_updated_at"`
-	VersionPolicy  string          `json:"version_policy,omitempty"` // "minimum" or "latest"
-	DirectTargets  []string        `json:"direct_targets"`
-	Changes        []PackageChange `json:"changes"`
-	ResolvedIDs    []string        `json:"resolved_ids"`
-	SkippedBlocked []Finding       `json:"skipped_blocked,omitempty"`
-	HasRemovals    bool            `json:"has_removals,omitempty"`
-	SafetyWarnings []string        `json:"safety_warnings,omitempty"`
-	RebootRequired bool            `json:"reboot_required"`
+	Host                    HostInfo        `json:"host"`
+	FeedUpdatedAt           time.Time       `json:"feed_updated_at"`
+	VersionPolicy           string          `json:"version_policy,omitempty"` // "minimum" or "latest"
+	DirectTargets           []string        `json:"direct_targets"`
+	Changes                 []PackageChange `json:"changes"`
+	ResolvedIDs             []string        `json:"resolved_ids"`
+	SkippedBlocked          []Finding       `json:"skipped_blocked,omitempty"`
+	ExcludedUnknownSeverity int             `json:"excluded_unknown_severity,omitempty"`
+	HasRemovals             bool            `json:"has_removals,omitempty"`
+	SafetyWarnings          []string        `json:"safety_warnings,omitempty"`
+	RebootRequired          bool            `json:"reboot_required"`
 }
 
 // FeedMetadata tracks feed cache freshness and HTTP validation headers.
@@ -225,10 +226,11 @@ type StatusReport struct {
 
 // ListReport is the structured output for `suture list`.
 type ListReport struct {
-	Host          HostInfo  `json:"host"`
-	FeedUpdatedAt time.Time `json:"feed_updated_at"`
-	Findings      []Finding `json:"findings"`
-	FixableCount  int       `json:"fixable_count"`
+	Host                    HostInfo  `json:"host"`
+	FeedUpdatedAt           time.Time `json:"feed_updated_at"`
+	Findings                []Finding `json:"findings"`
+	FixableCount            int       `json:"fixable_count"`
+	ExcludedUnknownSeverity int       `json:"excluded_unknown_severity,omitempty"`
 }
 
 // SyncReport is the structured output for `suture sync`.

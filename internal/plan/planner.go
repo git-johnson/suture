@@ -50,7 +50,7 @@ func Build(
 	opts Options,
 	sim Simulator,
 ) (model.UpgradePlan, error) {
-	matching := eval.FilterFindings(findings, eval.FilterOptions{
+	filterOpts := eval.FilterOptions{
 		States: map[model.FindingState]bool{
 			model.StateFixable: true,
 			model.StateBlocked: true,
@@ -58,7 +58,9 @@ func Build(
 		MinSeverity: opts.MinSeverity,
 		CVEs:        opts.CVEs,
 		Advisories:  opts.Advisories,
-	})
+	}
+	matching := eval.FilterFindings(findings, filterOpts)
+	excludedUnknown := eval.CountExcludedUnknown(findings, filterOpts)
 
 	targetsByKey := make(map[string]*targetAccumulator)
 	resolvedIDSet := make(map[string]bool)
@@ -177,27 +179,32 @@ func Build(
 	}
 
 	return model.UpgradePlan{
-		Host:           host,
-		FeedUpdatedAt:  feedUpdatedAt,
-		VersionPolicy:  policy,
-		DirectTargets:  directTargets,
-		Changes:        changes,
-		ResolvedIDs:    resolvedIDs,
-		SkippedBlocked: skippedBlocked,
-		HasRemovals:    hasRemovals,
-		SafetyWarnings: safetyWarnings,
+		Host:                    host,
+		FeedUpdatedAt:           feedUpdatedAt,
+		VersionPolicy:           policy,
+		DirectTargets:           directTargets,
+		Changes:                 changes,
+		ResolvedIDs:             resolvedIDs,
+		SkippedBlocked:          skippedBlocked,
+		ExcludedUnknownSeverity: excludedUnknown,
+		HasRemovals:             hasRemovals,
+		SafetyWarnings:          safetyWarnings,
 	}, nil
 }
 
 // resolveTargetVersion selects the version to request from APT.
 // Under the default minimum-change policy, it picks the lowest installable (non-negative priority,
-// non-phased) version from apt-cache policy that satisfies >= minFixedVer.
+// non-phased) version strictly greater than the installed binary version that satisfies >= minFixedVer
+// (projected into the binary's epoch when binary epoch differs from source epoch, e.g. bsdutils).
 func resolveTargetVersion(pkg model.InstalledPkg, minFixed version.Version, hasMinFixed bool, useLatest bool) string {
 	if useLatest {
 		return pkg.CandidateVersion
 	}
 
 	if hasMinFixed && len(pkg.AvailableVersions) > 0 {
+		binMinFixed := eval.BinaryFixedVersion(pkg, minFixed)
+		installedBin, hasInstalledBin := parseOptionalVersion(pkg.Version)
+
 		var bestVer version.Version
 		var bestRaw string
 		found := false
@@ -213,7 +220,10 @@ func resolveTargetVersion(pkg model.InstalledPkg, minFixed version.Version, hasM
 			if err != nil {
 				continue
 			}
-			if version.Compare(v, minFixed) < 0 {
+			if hasInstalledBin && version.Compare(v, installedBin) <= 0 {
+				continue
+			}
+			if version.Compare(v, binMinFixed) < 0 {
 				continue
 			}
 			if !found || version.Compare(v, bestVer) < 0 {
@@ -231,6 +241,17 @@ func resolveTargetVersion(pkg model.InstalledPkg, minFixed version.Version, hasM
 		return pkg.CandidateVersion
 	}
 	return ""
+}
+
+func parseOptionalVersion(raw string) (version.Version, bool) {
+	if strings.TrimSpace(raw) == "" {
+		return version.Version{}, false
+	}
+	v, err := version.Parse(raw)
+	if err != nil {
+		return version.Version{}, false
+	}
+	return v, true
 }
 
 func formatTargetSpec(pkg model.InstalledPkg, targetVer string) string {

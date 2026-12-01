@@ -602,3 +602,110 @@ Inst openssl [3.0.11-1~deb12u2] (3.0.13-1~deb12u1 Debian-Security:12/stable-secu
 		t.Errorf("apt-get install MUST NOT be invoked when plan drifts during confirmation")
 	}
 }
+
+func TestCLISeverityWarningForUnknownDebianFindings(t *testing.T) {
+	unknownTrackerJSON := `{
+		"openssl": {
+			"CVE-2026-5555": {
+				"description": "Issue with unassigned Debian urgency",
+				"releases": {
+					"bookworm": {
+						"status": "resolved",
+						"repositories": {"bookworm-security": "3.0.13-1~deb12u1"},
+						"fixed_version": "3.0.13-1~deb12u1",
+						"urgency": "not yet assigned"
+					}
+				}
+			}
+		}
+	}`
+	dpkgOut := "openssl\tamd64\t3.0.11-1~deb12u2\topenssl\t3.0.11-1~deb12u2\tinstall ok installed\n"
+	policyOut := `openssl:
+  Installed: 3.0.11-1~deb12u2
+  Candidate: 3.0.13-1~deb12u1
+  Version table:
+     3.0.13-1~deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+ *** 3.0.11-1~deb12u2 500
+        500 http://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+`
+
+	httpClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"ETag": []string{`"u1"`}},
+				Body:       io.NopCloser(bytes.NewReader([]byte(unknownTrackerJSON))),
+			}, nil
+		}),
+	}
+
+	cacheDir := t.TempDir()
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte(fmt.Sprintf("cache_dir: %s\nmirrors:\n  debian: https://mock.local/debian.json\n", cacheDir)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &cliMockRunner{
+		handlers: map[string]func(args []string) (apt.CommandResult, error){
+			"dpkg":       func(args []string) (apt.CommandResult, error) { return apt.CommandResult{Stdout: "amd64\n"}, nil },
+			"dpkg-query": func(args []string) (apt.CommandResult, error) { return apt.CommandResult{Stdout: dpkgOut}, nil },
+			"apt-mark":   func(args []string) (apt.CommandResult, error) { return apt.CommandResult{}, nil },
+			"apt-cache":  func(args []string) (apt.CommandResult, error) { return apt.CommandResult{Stdout: policyOut}, nil },
+		},
+	}
+
+	runCLI := func(args ...string) (string, string, error) {
+		var stdout, stderr bytes.Buffer
+		app := &App{
+			Runner:         runner,
+			HTTPClient:     httpClient,
+			Stdout:         &stdout,
+			Stderr:         &stderr,
+			OSReleasePath:  filepath.Join("..", "..", "testdata", "os-release-debian12"),
+			APTDir:         t.TempDir(),
+			RebootFlagPath: filepath.Join(t.TempDir(), "no-reboot"),
+		}
+		cmd := NewRootCmd(app)
+		cmd.SetArgs(append([]string{"--config", cfgPath}, args...))
+		err := cmd.Execute()
+		return stdout.String(), stderr.String(), err
+	}
+
+	if _, _, err := runCLI("sync", "--no-apt-update", "--json"); err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+
+	// 1. suture list --severity high --json warns on stderr and records excluded_unknown_severity in JSON
+	out, stderr, err := runCLI("list", "--severity", "high", "--json")
+	if err != nil {
+		t.Fatalf("list failed: %v", err)
+	}
+	if !bytes.Contains([]byte(stderr), []byte("have 'unknown' vendor severity and were excluded by --severity high")) {
+		t.Errorf("expected unknown-severity warning on stderr, got: %q", stderr)
+	}
+	var listRep model.ListReport
+	if err := json.Unmarshal([]byte(out), &listRep); err != nil {
+		t.Fatalf("stdout must remain valid JSON: %v\n%s", err, out)
+	}
+	if listRep.ExcludedUnknownSeverity != 1 || len(listRep.Findings) != 0 {
+		t.Errorf("expected ExcludedUnknownSeverity=1 and 0 findings, got %+v", listRep)
+	}
+
+	// 2. suture upgrade --severity high --dry-run --json warns on stderr and populates plan.excluded_unknown_severity
+	out, stderr, err = runCLI("upgrade", "--severity", "high", "--dry-run", "--json")
+	if err != nil {
+		t.Fatalf("upgrade dry-run failed: %v", err)
+	}
+	if !bytes.Contains([]byte(stderr), []byte("excluded by --severity high")) {
+		t.Errorf("expected unknown-severity warning on stderr for upgrade, got: %q", stderr)
+	}
+	var upgRes model.UpgradeResult
+	if err := json.Unmarshal([]byte(out), &upgRes); err != nil {
+		t.Fatalf("stdout must remain valid JSON: %v\n%s", err, out)
+	}
+	if upgRes.Plan.ExcludedUnknownSeverity != 1 {
+		t.Errorf("expected Plan.ExcludedUnknownSeverity=1, got %+v", upgRes.Plan)
+	}
+}

@@ -236,3 +236,50 @@ func TestBoundTargetsDiffChangesAndVerifyApplied(t *testing.T) {
 		t.Errorf("expected 1 post-apply verification mismatch, got %v", issues)
 	}
 }
+
+func TestBinarySourceEpochMismatchSelectsPatchedBinaryVersion(t *testing.T) {
+	host := model.HostInfo{DistroID: "ubuntu", BaseDistro: "ubuntu", Codename: "noble", Arch: "arm64", Tier: model.TierNative}
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	// bsdutils carries epoch 1: (1:2.39.3-9ubuntu6 -> 1:2.39.3-9ubuntu6.6) while its source
+	// util-linux has epoch 0 (2.39.3-9ubuntu6 -> 2.39.3-9ubuntu6.6).
+	findings := []model.Finding{
+		{
+			Advisory: model.Advisory{
+				ID: "CVE-2026-53612", SourcePkg: "util-linux", Release: "noble",
+				FixedVersion: "2.39.3-9ubuntu6.6", Severity: model.SeverityMedium, TriageStatus: "fixed",
+			},
+			State: model.StateFixable,
+			AffectedPkgs: []model.InstalledPkg{
+				{
+					Name: "bsdutils", Arch: "arm64", Version: "1:2.39.3-9ubuntu6",
+					SourceName: "util-linux", SourceVersion: "2.39.3-9ubuntu6",
+					CandidateVersion: "1:2.39.3-9ubuntu6.7", IsOfficialOrigin: true,
+					AvailableVersions: []model.AvailableVersion{
+						{Version: "1:2.39.3-9ubuntu6.7", Priority: 500, IsOfficial: true},
+						{Version: "1:2.39.3-9ubuntu6.6", Priority: 500, IsOfficial: true},
+						{Version: "1:2.39.3-9ubuntu6", Priority: 500, IsOfficial: true},
+					},
+				},
+			},
+		},
+	}
+
+	sim := &stubSimulator{
+		changes: []model.PackageChange{
+			{Name: "bsdutils", Arch: "arm64", FromVer: "1:2.39.3-9ubuntu6", ToVer: "1:2.39.3-9ubuntu6.6", Action: "upgrade"},
+		},
+	}
+
+	got, err := Build(context.Background(), host, now, findings, Options{CVEs: []string{"CVE-2026-53612"}}, sim)
+	if err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+	want := "bsdutils:arm64=1:2.39.3-9ubuntu6.6"
+	if len(got.DirectTargets) != 1 || got.DirectTargets[0] != want {
+		t.Fatalf("DirectTargets=%v, want [%s]", got.DirectTargets, want)
+	}
+	if len(got.SafetyWarnings) != 0 {
+		t.Errorf("expected zero safety warnings, got %v", got.SafetyWarnings)
+	}
+}

@@ -6,7 +6,7 @@ Instead of replacing `apt` or relying on fragile `-security` origin filters, `su
 
 ## Features
 
-- **Native Debian & Ubuntu Feeds (Tier 1):** Evaluates Debian Security Tracker JSON (preserving `no-dsa` / `postponed` triage states) and Canonical Ubuntu OSV feeds (supporting `.zip`, `.tar.xz`, `.tar.gz`, and JSON mirrors, OSV `1.9.2` Ubuntu priorities, `CVE` ↔ `USN` resolution, edition-track isolation for FIPS/realtime, and Ubuntu Pro `esm-infra`/`esm-apps` pocket awareness).
+- **Native Debian & Ubuntu Feeds (Tier 1):** Evaluates Debian Security Tracker JSON (preserving `no-dsa` / `postponed` triage states and enriching CVEs with official `DSA-*` / `DLA-*` advisory IDs) and Canonical Ubuntu OSV feeds (supporting `.zip`, `.tar.xz`, `.tar.gz`, and JSON mirrors, OSV `1.9.2` Ubuntu priorities, `CVE` ↔ `USN` resolution, edition-track isolation for FIPS/realtime, and Ubuntu Pro `esm-infra`/`esm-apps` pocket awareness).
 - **APT Derivative Support (Tier 2):** Resolves upstream bases for derivatives (e.g., Proxmox VE, Linux Mint, Pop!_OS, Raspberry Pi OS) via `/etc/os-release` and explicitly marks third-party or custom derivative packages as `untracked`.
 - **Explicit Security Posture:** Classifies every finding as `fixable`, `blocked` (`apt-hold`, `apt-pin`, `phased-update`, `requires-ubuntu-pro`, `candidate-below-fix`, `reboot-required`), `unfixed`, or `untracked`. Distinguishes the running kernel (`uname -r`) from co-installed kernel images already patched on disk.
 - **Minimum-Change Planning & Safe Apply:** Resolves the **minimum installable version** satisfying selected security fixes (binding exact `pkg:arch=version` targets unless `--latest` is set), simulates with `apt-get -s --no-install-recommends`, separates **Direct Security Targets** from **Required Dependencies** and **Skipped/Blocked** items, and enforces pre-apply drift detection, `--no-remove`, and post-apply `dpkg` verification.
@@ -129,6 +129,8 @@ cache_ttl: 24h
 default_severity: low
 mirrors:
   debian: ""          # Optional override for https://security-tracker.debian.org/tracker/data/json
+  debian_dsa: ""      # Optional override for Debian DSA/list (enabled by default with upstream debian feed)
+  debian_dla: ""      # Optional override for Debian DLA/list (enabled by default with upstream debian feed)
   ubuntu: ""          # Optional override for Canonical Ubuntu OSV archive (zip/tar.xz/tar.gz/json)
 trusted_origins: []   # Optional additional APT repository origins treated as official
 ```
@@ -137,7 +139,7 @@ trusted_origins: []   # Optional additional APT repository origins treated as of
 
 - **Third-party repositories are reported as `untracked`:** Packages from Docker, PGDG, Kubernetes, PPAs, or custom derivative repos are surfaced explicitly rather than guessed against Debian/Ubuntu feeds.
 - **Corporate/internal APT mirrors:** Hosts using private APT mirrors (e.g., Artifactory, Nexus, `apt-cacher-ng`) should add their mirror hostname to `trusted_origins` in `/etc/suture/config.yaml`.
-- **Debian `DSA-*` / `DLA-*` advisory IDs:** Debian's `/tracker/data/json` keys entries by `CVE-*` / `TEMP-*` rather than `DSA-*` / `DLA-*`. On Debian, filter by `--cve` / `suture info CVE-...`; Ubuntu OSV includes both `CVE-*` and `USN-*`.
+- **Debian vendor severity (`unknown`):** Debian's Security Team intentionally leaves `urgency` as `not yet assigned` on most modern CVEs, triaging instead via DSAs (`bookworm-security`) vs. `no-dsa`/`postponed`. `suture` keeps those severities honestly as `unknown` rather than inventing NVD CVSS ratings, and emits a `stderr` warning (plus `excluded_unknown_severity` in `--json`) whenever `--severity` filters out `unknown`-severity findings.
 - **No process/library restart scanning (`needrestart`):** Post-patch audit reports `/var/run/reboot-required` and `/var/run/reboot-required.pkgs`, plus booted-kernel (`uname -r`) vs. installed kernel image tracking.
 - **Stateless local CLI:** No daemon, central server, or CGo/`libapt-pkg` dependency.
 

@@ -399,4 +399,38 @@ func TestEvaluateBootedKernelAndESMAppsPocketRefinement(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("binary package with different epoch than source package (bsdutils from util-linux)", func(t *testing.T) {
+		host := model.HostInfo{DistroID: "ubuntu", BaseDistro: "ubuntu", Codename: "noble", Arch: "arm64", Tier: model.TierNative}
+		adv := model.Advisory{
+			ID: "CVE-2026-53612", SourcePkg: "util-linux", Release: "noble",
+			FixedVersion: "2.39.3-9ubuntu6.6", Severity: model.SeverityMedium, TriageStatus: "fixed",
+		}
+
+		// When repo only has the already-installed 1:2.39.3-9ubuntu6, must NOT falsely report fixable!
+		stalePkg := model.InstalledPkg{
+			Name: "bsdutils", Arch: "arm64", Version: "1:2.39.3-9ubuntu6",
+			SourceName: "util-linux", SourceVersion: "2.39.3-9ubuntu6",
+			CandidateVersion: "1:2.39.3-9ubuntu6", IsOfficialOrigin: true,
+			AvailableVersions: []model.AvailableVersion{
+				{Version: "1:2.39.3-9ubuntu6", Priority: 500, IsOfficial: true},
+			},
+		}
+		resStale := Evaluate(host, []model.InstalledPkg{stalePkg}, []model.Advisory{adv})
+		if len(resStale.Findings) != 1 || resStale.Findings[0].State != model.StateBlocked || resStale.Findings[0].BlockReason != model.BlockRepoStale {
+			t.Fatalf("expected blocked/candidate-below-fix when only 1:2.39.3-9ubuntu6 exists, got %+v", resStale.Findings)
+		}
+
+		// When repo has 1:2.39.3-9ubuntu6.6, classified as fixable!
+		fixablePkg := stalePkg
+		fixablePkg.CandidateVersion = "1:2.39.3-9ubuntu6.6"
+		fixablePkg.AvailableVersions = []model.AvailableVersion{
+			{Version: "1:2.39.3-9ubuntu6.6", Priority: 500, IsOfficial: true},
+			{Version: "1:2.39.3-9ubuntu6", Priority: 500, IsOfficial: true},
+		}
+		resFixable := Evaluate(host, []model.InstalledPkg{fixablePkg}, []model.Advisory{adv})
+		if len(resFixable.Findings) != 1 || resFixable.Findings[0].State != model.StateFixable {
+			t.Fatalf("expected fixable when 1:2.39.3-9ubuntu6.6 is available, got %+v", resFixable.Findings)
+		}
+	})
 }

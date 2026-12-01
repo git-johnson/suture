@@ -271,3 +271,14 @@ func splitCSVFlags(values []string) []string {
 	}
 	return out
 }
+
+func warnExcludedUnknownSeverity(w io.Writer, hostInfo model.HostInfo, count int, minSev model.Severity) {
+	if w == nil || count <= 0 {
+		return
+	}
+	if hostInfo.BaseDistro == "debian" {
+		fmt.Fprintf(w, "warning: %d matching finding(s) have 'unknown' vendor severity and were excluded by --severity %s (Debian Security Tracker leaves most CVEs as 'not yet assigned')\n", count, minSev)
+		return
+	}
+	fmt.Fprintf(w, "warning: %d matching finding(s) have 'unknown' vendor severity and were excluded by --severity %s\n", count, minSev)
+}
