@@ -14,8 +14,8 @@ jobs:
     name: Vet, Unit Tests & Static Build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: true
@@ -34,6 +34,6 @@ jobs:
       matrix:
         distro: [debian, ubuntu]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build and run ${{ matrix.distro }} integration container
         run: make test-integration-${{ matrix.distro }}
